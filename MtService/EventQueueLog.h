@@ -18,11 +18,14 @@
 // once per ReportInterval(); the growths in between are counted and reported with the next one.
 //
 // Overflow:
-// - A warning when the queue starts dropping events, then at most one line per ReportInterval()
-//   with the number of events dropped since the previous line. The remaining count is logged
-//   when the queue drains (if ReportInterval() has passed) or when the queue is destroyed.
+// - A warning when an overflow starts dropping events (an overflow ends when the queue goes under
+//   LowWaterMark), at most once per ReportInterval(); then at most one line per ReportInterval()
+//   with the number of events dropped since the previous line. A count not reported yet is logged as soon as ReportInterval() has
+//   passed and the queue size changes, or when the queue is destroyed.
 // - A warning, at most once per ReportInterval(), when nothing can be dropped and events are
 //   queued above the limit.
+// - An error, reported the same way as dropped droppable events, when the queue reaches its hard
+//   limit and events that must be kept are dropped.
 //
 // Not thread-safe: the owner calls it under the lock that guards its queue. The Logger must
 // outlive this object.
@@ -51,6 +54,12 @@ public:
     // Call after the queue size changed.
     void OnSizeChanged(std::size_t size)
     {
+        if ((dropped_ > 0 || dropped_kept_ > 0) && Elapsed(last_drop_report_))
+            ReportDropped();
+
+        if (size < LowWaterMark)
+            overflowing_ = false;
+
         if (!high_)
         {
             if (size >= HighWaterMark)
@@ -69,27 +78,56 @@ public:
             log_.Info("%s: back to %zu queued events, peak was %zu.", queue_name_.c_str(), size, peak_);
         else if (peak_ > suppressed_peak_)
             suppressed_peak_ = peak_;
-
-        if (dropped_ > 0 && Elapsed(last_drop_report_))
-            ReportDropped();
     }
 
     // Call when the queue is full and its oldest droppable event was dropped.
     void OnDropped(std::size_t max_size)
     {
+        const bool starts_overflow = !overflowing_;
+        overflowing_ = true;
         ++dropped_;
-        if (!Elapsed(last_drop_report_))
-            return;
 
-        if (dropped_ == 1)
+        // The start of an overflow has its own rate limit, so that a count reported just before
+        // (when the queue size changed) doesn't hide it.
+        if (!starts_overflow || !Elapsed(last_overflow_report_))
         {
-            // Dropping starts after all earlier drops were reported: log it at once.
+            if (Elapsed(last_drop_report_))
+                ReportDropped();
+            return;
+        }
+
+        // Drops of an earlier overflow that were not reported yet are included in this warning.
+        const std::size_t earlier = dropped_ - 1;
+        if (earlier > 0)
+            log_.Warning("%s: more than %zu events are queued, events are produced faster than they are sent. "
+                "Dropping the oldest droppable events (ticks, book events). "
+                "%zu more were dropped in earlier overflows since the last report.",
+                queue_name_.c_str(), max_size, earlier);
+        else
             log_.Warning("%s: more than %zu events are queued, events are produced faster than they are sent. "
                 "Dropping the oldest droppable events (ticks, book events).", queue_name_.c_str(), max_size);
-            dropped_ = 0;
+        dropped_ = 0;
+        last_drop_report_ = last_overflow_report_ = std::chrono::steady_clock::now();
+        if (dropped_kept_ > 0)
+            ReportDropped();
+    }
+
+    // Call when the queue reached its hard limit, holds no droppable event and its oldest event,
+    // which must be kept, was dropped.
+    void OnDroppedKept(std::size_t hard_max_size)
+    {
+        ++dropped_kept_;
+        if (dropped_kept_ == 1 && Elapsed(last_drop_report_))
+        {
+            log_.Error("%s: %zu events are queued and none of them can be dropped, the client does not read them. "
+                "Dropping the oldest events, including events that must be kept (bars, chart events, trade transactions).",
+                queue_name_.c_str(), hard_max_size);
+            dropped_kept_ = 0;
             last_drop_report_ = std::chrono::steady_clock::now();
+            if (dropped_ > 0)
+                ReportDropped();
         }
-        else
+        else if (Elapsed(last_drop_report_))
             ReportDropped();
     }
 
@@ -130,14 +168,21 @@ private:
         suppressed_peak_ = 0;
     }
 
+    // Logs the counts not reported yet, whatever time has passed since the last report.
     void ReportDropped()
     {
-        if (dropped_ == 0)
+        if (dropped_ == 0 && dropped_kept_ == 0)
             return;
 
-        log_.Warning("%s: %zu droppable events (ticks, book events) dropped since the last report.",
-            queue_name_.c_str(), dropped_);
+        if (dropped_ > 0)
+            log_.Warning("%s: %zu droppable events (ticks, book events) dropped since the last report.",
+                queue_name_.c_str(), dropped_);
+        if (dropped_kept_ > 0)
+            log_.Error("%s: %zu events that must be kept (bars, chart events, trade transactions) "
+                "dropped since the last report, the client does not read them.",
+                queue_name_.c_str(), dropped_kept_);
         dropped_ = 0;
+        dropped_kept_ = 0;
         last_drop_report_ = std::chrono::steady_clock::now();
     }
 
@@ -160,7 +205,10 @@ private:
     std::chrono::steady_clock::time_point last_growth_report_{};
 
     // Overflow
-    std::size_t dropped_ = 0;          // events dropped and not reported yet
+    bool overflowing_ = false;         // events were dropped and the queue has not gone under LowWaterMark since
+    std::size_t dropped_ = 0;          // droppable events dropped and not reported yet
+    std::size_t dropped_kept_ = 0;     // events that must be kept dropped (hard limit) and not reported yet
     std::chrono::steady_clock::time_point last_drop_report_{};
+    std::chrono::steady_clock::time_point last_overflow_report_{};   // last "Dropping the oldest..." warning
     std::chrono::steady_clock::time_point last_over_limit_report_{};
 };

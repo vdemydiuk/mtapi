@@ -5,10 +5,10 @@
 #include <boost/signals2.hpp>
 #include <memory>
 #include <string>
-#include <deque>
 #include <queue>
 
 #include "Logger.h"
+#include "DroppableQueue.h"
 #include "EventQueueLog.h"
 
 typedef boost::beast::websocket::stream<boost::asio::ip::tcp::socket> WebsocketStream;
@@ -46,10 +46,10 @@ enum class SendPriority
     // and never dropped.
     Response,
     // Notification that the client relies on to keep its state (MtExpertAdded, MtExpertRemoved).
-    // Kept in order with events and never dropped.
+    // Kept in order with events. Dropped only when HardMaxQueuedEvents is reached.
     Notification,
     // MtEvent that nothing sends again (bars, chart events, trade transactions). Kept in order
-    // with notifications and never dropped.
+    // with notifications. Dropped only when HardMaxQueuedEvents is reached (the client stopped reading).
     Event,
     // MtEvent that a later event replaces (ticks, book events). Kept in order with notifications.
     // The oldest ones are dropped when MaxQueuedEvents messages are waiting to be sent.
@@ -63,6 +63,10 @@ public:
     // When it is reached, the oldest DroppableEvent is dropped. If there is none, the new message
     // is queued above this limit.
     static constexpr std::size_t MaxQueuedEvents = 3000;
+    // Hard limit of the send queue (a client that stopped reading). When it is reached and nothing
+    // can be dropped, the oldest message is dropped even if it must be kept, so that memory doesn't
+    // grow without bound.
+    static constexpr std::size_t HardMaxQueuedEvents = 100000;
 
     MtConnection(WebsocketStream&& ws);
     ~MtConnection();
@@ -106,8 +110,7 @@ private:
 
     // Send queues are only touched on the io_context thread.
     std::queue<std::shared_ptr<const boost::beast::flat_buffer>> response_queue_;
-    std::deque<QueuedMessage> notification_queue_;   // events and notifications, in order
-    std::size_t queued_events_ = 0;                  // droppable entries in notification_queue_
+    DroppableQueue<QueuedMessage> notification_queue_;   // events and notifications, in order
     EventQueueLog queue_log_;                        // logs size, drops and overflow of notification_queue_
     // Message being written now; it must stay alive until OnWrite is called.
     std::shared_ptr<const boost::beast::flat_buffer> writing_;

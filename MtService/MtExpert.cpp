@@ -85,18 +85,21 @@ bool MtExpert::PushEvent(int event_type, std::string payload)
 
 void MtExpert::DropOldestEvent()
 {
-    // Events that must be kept are rare, so the oldest droppable event is at (or very close to) the front.
-    auto it = std::find_if(events_.begin(), events_.end(),
-        [](const QueuedEvent& e) { return e.droppable; });
-    if (it == events_.end())
+    if (events_.drop_oldest_droppable())
     {
-        // Nothing can be dropped: the new event is queued anyway.
+        queue_log_.OnDropped(MaxQueuedEvents);
+        return;
+    }
+
+    // Nothing can be dropped: the new event is queued above the limit, up to the hard limit.
+    if (events_.size() < HardMaxQueuedEvents)
+    {
         queue_log_.OnQueuedOverLimit(events_.size());
         return;
     }
 
-    events_.erase(it);
-    queue_log_.OnDropped(MaxQueuedEvents);
+    events_.pop_front();
+    queue_log_.OnDroppedKept(HardMaxQueuedEvents);
 }
 
 bool MtExpert::DrainEvents(std::size_t max_count)

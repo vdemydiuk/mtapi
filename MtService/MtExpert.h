@@ -1,7 +1,6 @@
 #pragma once
 
 #include <boost/signals2.hpp>
-#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -12,6 +11,7 @@
 #include "CommandTask.h"
 #include "Logger.h"
 #include "MetaTraderHandler.h"
+#include "DroppableQueue.h"
 #include "EventQueueLog.h"
 
 // Threading model:
@@ -27,9 +27,12 @@ class MtExpert
 public:
     // Max number of events waiting in the expert's queue for the io thread. When the io thread
     // handles events slower than the expert produces them, the oldest droppable events (see
-    // MetaTraderHandler::IsEventDroppable) are dropped. Events that must be kept are never dropped:
-    // if the queue holds only such events, a new event is queued above this limit.
+    // MetaTraderHandler::IsEventDroppable) are dropped. If the queue holds only events that must
+    // be kept, a new event is queued above this limit.
     static constexpr std::size_t MaxQueuedEvents = 3000;
+    // Hard limit of the queue. When it is reached and nothing can be dropped, the oldest event is
+    // dropped even if it must be kept, so that memory doesn't grow without bound.
+    static constexpr std::size_t HardMaxQueuedEvents = 100000;
 
     MtExpert(int handle, std::unique_ptr<MetaTraderHandler> mt_handler);
     ~MtExpert();
@@ -78,7 +81,7 @@ private:
     };
 
     std::mutex events_mutex_;
-    std::deque<QueuedEvent> events_;
+    DroppableQueue<QueuedEvent> events_;
     bool drain_pending_ = false;    // a DrainEvents call is scheduled or running
     EventQueueLog queue_log_;        // guarded by events_mutex_
 };

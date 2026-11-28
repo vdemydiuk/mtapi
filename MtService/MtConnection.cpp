@@ -107,28 +107,26 @@ void MtConnection::QueueInOrder(std::shared_ptr<const boost::beast::flat_buffer>
         DropOldestEvent();
 
     notification_queue_.push_back({ std::move(buffer), droppable });
-    if (droppable)
-        ++queued_events_;
     queue_log_.OnSizeChanged(notification_queue_.size());
 }
 
 void MtConnection::DropOldestEvent()
 {
-    // Notifications and events that must be kept are rare, so the oldest droppable event is
-    // at (or very close to) the front.
-    auto it = queued_events_ == 0 ? notification_queue_.end()
-        : std::find_if(notification_queue_.begin(), notification_queue_.end(),
-            [](const QueuedMessage& m) { return m.droppable; });
-    if (it == notification_queue_.end())
+    if (notification_queue_.drop_oldest_droppable())
     {
-        // Nothing can be dropped: the new message is queued anyway.
+        queue_log_.OnDropped(MaxQueuedEvents);
+        return;
+    }
+
+    // Nothing can be dropped: the new message is queued above the limit, up to the hard limit.
+    if (notification_queue_.size() < HardMaxQueuedEvents)
+    {
         queue_log_.OnQueuedOverLimit(notification_queue_.size());
         return;
     }
 
-    notification_queue_.erase(it);
-    --queued_events_;
-    queue_log_.OnDropped(MaxQueuedEvents);
+    notification_queue_.pop_front();
+    queue_log_.OnDroppedKept(HardMaxQueuedEvents);
 }
 
 void MtConnection::OnAccept(boost::beast::error_code ec)
@@ -215,10 +213,7 @@ void MtConnection::DoWrite()
     }
     else if (!notification_queue_.empty())
     {
-        auto& msg = notification_queue_.front();
-        writing_ = std::move(msg.buffer);
-        if (msg.droppable)
-            --queued_events_;
+        writing_ = std::move(notification_queue_.front().buffer);
         notification_queue_.pop_front();
         queue_log_.OnSizeChanged(notification_queue_.size());
     }
@@ -253,7 +248,6 @@ void MtConnection::OnWrite(
         // Keep writing_ set so that no new write is started on the failed stream.
         response_queue_ = {};
         notification_queue_.clear();
-        queued_events_ = 0;
         queue_log_.OnSizeChanged(0);
         OnConnectionFailed(ec.message());
         return;
