@@ -13,7 +13,7 @@ constexpr int MT_COMMAND_TYPE_EMPTY = 0;
 MtExpert::MtExpert(int handle, std::unique_ptr<MetaTraderHandler> mt_handler)
     : handle_(handle)
     , mt_handler_(std::move(mt_handler))
-    , growth_log_(log_, "expert " + std::to_string(handle) + ": event queue")
+    , queue_log_(log_, "expert " + std::to_string(handle) + ": event queue")
 {
     log_.Debug("%s: expert %d created.", __FUNCTION__, handle_);
 }
@@ -75,7 +75,7 @@ bool MtExpert::PushEvent(int event_type, std::string payload)
         DropOldestEvent();
 
     events_.push_back({ event_type, std::move(payload), droppable });
-    growth_log_.Update(events_.size());
+    queue_log_.OnSizeChanged(events_.size());
 
     if (drain_pending_)
         return false;
@@ -91,23 +91,12 @@ void MtExpert::DropOldestEvent()
     if (it == events_.end())
     {
         // Nothing can be dropped: the new event is queued anyway.
-        ++kept_over_limit_;
-        if (kept_over_limit_ == 1 || kept_over_limit_ % 1000 == 0)
-            log_.Warning("%s: expert %d: the event queue is full of events that must be kept "
-                "(%zu events queued), events are queued above the limit.",
-                __FUNCTION__, handle_, events_.size());
+        queue_log_.OnQueuedOverLimit(events_.size());
         return;
     }
 
     events_.erase(it);
-    ++dropped_events_;
-
-    if (dropped_events_ == 1)
-        log_.Warning("%s: expert %d: events are produced faster than the service sends them, "
-            "more than %zu events are queued. Dropping the oldest droppable events (ticks, book events).",
-            __FUNCTION__, handle_, MaxQueuedEvents);
-    else if (dropped_events_ % 10000 == 0)
-        log_.Warning("%s: expert %d: %zu events dropped so far.", __FUNCTION__, handle_, dropped_events_);
+    queue_log_.OnDropped(MaxQueuedEvents);
 }
 
 bool MtExpert::DrainEvents(std::size_t max_count)
@@ -124,20 +113,11 @@ bool MtExpert::DrainEvents(std::size_t max_count)
             batch.push_back(std::move(events_.front()));
             events_.pop_front();
         }
-        growth_log_.Update(events_.size());
+        queue_log_.OnSizeChanged(events_.size());
 
         more = !events_.empty();
         if (!more)
-        {
             drain_pending_ = false;
-            if (dropped_events_ > 0)
-            {
-                log_.Warning("%s: expert %d: event queue drained, %zu events were dropped.",
-                    __FUNCTION__, handle_, dropped_events_);
-                dropped_events_ = 0;
-            }
-            kept_over_limit_ = 0;
-        }
     }
 
     // Handlers are invoked outside the lock, so the terminal thread is not blocked while events are encoded.

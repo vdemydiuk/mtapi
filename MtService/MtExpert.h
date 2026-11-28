@@ -12,7 +12,7 @@
 #include "CommandTask.h"
 #include "Logger.h"
 #include "MetaTraderHandler.h"
-#include "QueueGrowthLog.h"
+#include "EventQueueLog.h"
 
 // Threading model:
 // - ProcessCommand, DrainEvents and Deinit are called on the io thread.
@@ -80,7 +80,5 @@ private:
     std::mutex events_mutex_;
     std::deque<QueuedEvent> events_;
     bool drain_pending_ = false;    // a DrainEvents call is scheduled or running
-    std::size_t dropped_events_ = 0; // events dropped since the last overflow began
-    std::size_t kept_over_limit_ = 0; // events queued above MaxQueuedEvents since the last overflow began
-    QueueGrowthLog growth_log_;      // guarded by events_mutex_
+    EventQueueLog queue_log_;        // guarded by events_mutex_
 };

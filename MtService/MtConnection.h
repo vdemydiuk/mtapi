@@ -9,7 +9,7 @@
 #include <queue>
 
 #include "Logger.h"
-#include "QueueGrowthLog.h"
+#include "EventQueueLog.h"
 
 typedef boost::beast::websocket::stream<boost::asio::ip::tcp::socket> WebsocketStream;
 
@@ -108,9 +108,7 @@ private:
     std::queue<std::shared_ptr<const boost::beast::flat_buffer>> response_queue_;
     std::deque<QueuedMessage> notification_queue_;   // events and notifications, in order
     std::size_t queued_events_ = 0;                  // droppable entries in notification_queue_
-    std::size_t dropped_events_ = 0;                 // events dropped since the last overflow began
-    std::size_t kept_over_limit_ = 0;                // messages queued above MaxQueuedEvents since the last overflow began
-    QueueGrowthLog growth_log_;                      // size of notification_queue_
+    EventQueueLog queue_log_;                        // logs size, drops and overflow of notification_queue_
     // Message being written now; it must stay alive until OnWrite is called.
     std::shared_ptr<const boost::beast::flat_buffer> writing_;
 };

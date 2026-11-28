@@ -18,7 +18,7 @@ std::string ToPointerString(const void* p)
 MtConnection::MtConnection(WebsocketStream&& ws)
     : ws_(std::move(ws))
     , resolver_(ws_.get_executor())
-    , growth_log_(log_, "connection " + ToPointerString(this) + ": send queue")
+    , queue_log_(log_, "connection " + ToPointerString(this) + ": send queue")
 {
     log_.Debug("%s: connection %p created.", __FUNCTION__, this);
 }
@@ -109,7 +109,7 @@ void MtConnection::QueueInOrder(std::shared_ptr<const boost::beast::flat_buffer>
     notification_queue_.push_back({ std::move(buffer), droppable });
     if (droppable)
         ++queued_events_;
-    growth_log_.Update(notification_queue_.size());
+    queue_log_.OnSizeChanged(notification_queue_.size());
 }
 
 void MtConnection::DropOldestEvent()
@@ -122,25 +122,13 @@ void MtConnection::DropOldestEvent()
     if (it == notification_queue_.end())
     {
         // Nothing can be dropped: the new message is queued anyway.
-        ++kept_over_limit_;
-        if (kept_over_limit_ == 1 || kept_over_limit_ % 1000 == 0)
-            log_.Warning("%s: connection %p: the send queue is full of events that must be kept "
-                "(%zu messages queued), messages are queued above the limit.",
-                __FUNCTION__, this, notification_queue_.size());
+        queue_log_.OnQueuedOverLimit(notification_queue_.size());
         return;
     }
 
     notification_queue_.erase(it);
     --queued_events_;
-    ++dropped_events_;
-
-    if (dropped_events_ == 1)
-        log_.Warning("%s: connection %p: client reads slower than events are produced, "
-            "more than %zu events are queued. Dropping the oldest droppable events (ticks, book events).",
-            __FUNCTION__, this, MaxQueuedEvents);
-    else if (dropped_events_ % 10000 == 0)
-        log_.Warning("%s: connection %p: %zu events dropped so far.",
-            __FUNCTION__, this, dropped_events_);
+    queue_log_.OnDropped(MaxQueuedEvents);
 }
 
 void MtConnection::OnAccept(boost::beast::error_code ec)
@@ -232,18 +220,11 @@ void MtConnection::DoWrite()
         if (msg.droppable)
             --queued_events_;
         notification_queue_.pop_front();
-        growth_log_.Update(notification_queue_.size());
+        queue_log_.OnSizeChanged(notification_queue_.size());
     }
     else
     {
         writing_.reset();
-        if (dropped_events_ > 0)
-        {
-            log_.Warning("%s: connection %p: send queue drained, %zu events were dropped.",
-                __FUNCTION__, this, dropped_events_);
-            dropped_events_ = 0;
-        }
-        kept_over_limit_ = 0;
         return;
     }
 
@@ -273,7 +254,7 @@ void MtConnection::OnWrite(
         response_queue_ = {};
         notification_queue_.clear();
         queued_events_ = 0;
-        growth_log_.Update(0);
+        queue_log_.OnSizeChanged(0);
         OnConnectionFailed(ec.message());
         return;
     }
