@@ -136,73 +136,81 @@ void MtServer::OnAccept(boost::beast::error_code ec,
 
         WebsocketStream ws(std::move(socket));
         auto connection = std::make_shared<MtConnection>(std::move(ws));
-        connection->OnConnected.connect([con = connection->weak_from_this(), this]() {
+
+        // A connection can outlive the server: after Stop() its pending read/write handlers still run
+        // and fire these signals (e.g. OnConnectionFailed when the aborted write completes).
+        // The handlers hold the server weakly and do nothing once it is destroyed.
+        std::weak_ptr<MtServer> weak_self = weak_from_this();
+
+        connection->OnConnected.connect([con = connection->weak_from_this(), weak_self]() {
+            auto self = weak_self.lock();
             auto connection = con.lock();
-            if (connection)
+            if (self && connection)
             {
-                auto it = std::find(pending_connections_.begin(), pending_connections_.end(), connection);
-                if (it != pending_connections_.end())
+                auto it = std::find(self->pending_connections_.begin(), self->pending_connections_.end(), connection);
+                if (it != self->pending_connections_.end())
                 {
-                    pending_connections_.erase(it);
-                    connections_.push_back(connection);
-                    log_.Trace("%s: Pushed connection %p to collection", __FUNCTION__, connection.get());
+                    self->pending_connections_.erase(it);
+                    self->connections_.push_back(connection);
+                    self->log_.Trace("MtServer::OnConnected: Pushed connection %p to collection", connection.get());
                 }
             }
         });
-        connection->OnConnectionFailed.connect([con = connection->weak_from_this(), this](const std::string& msg) {
-            log_.Warning("MtServer::OnConnectionFailed: %s", msg.c_str());
+        connection->OnConnectionFailed.connect([con = connection->weak_from_this(), weak_self](const std::string& msg) {
+            auto self = weak_self.lock();
+            if (!self)
+                return;
+            self->log_.Warning("MtServer::OnConnectionFailed: %s", msg.c_str());
             auto connection = con.lock();
             if (connection)
             {
-                if (pending_connections_.size() > 0)
+                auto it = std::find(self->pending_connections_.begin(), self->pending_connections_.end(), connection);
+                if (it != self->pending_connections_.end())
                 {
-                    auto it = std::find(pending_connections_.begin(), pending_connections_.end(), connection);
-                    if (it != pending_connections_.end())
-                    {
-                        pending_connections_.erase(it);
-                        log_.Trace("MtServer::OnConnectionFailed: Removed connection %p from pending collection", connection.get());
-                    }
+                    self->pending_connections_.erase(it);
+                    self->log_.Trace("MtServer::OnConnectionFailed: Removed connection %p from pending collection", connection.get());
                 }
-                if (connections_.size() > 0)
+                it = std::find(self->connections_.begin(), self->connections_.end(), connection);
+                if (it != self->connections_.end())
                 {
-                    auto it = std::find(connections_.begin(), connections_.end(), connection);
-                    if (it != connections_.end())
-                    {
-                        connections_.erase(it);
-                        log_.Trace("MtServer::OnConnectionFailed: Removed connection %p from collection", connection.get());
-                    }
+                    self->connections_.erase(it);
+                    self->log_.Trace("MtServer::OnConnectionFailed: Removed connection %p from collection", connection.get());
                 }
             }
         });
-        connection->OnDisconnected.connect([con = connection->weak_from_this(), this]() {
+        connection->OnDisconnected.connect([con = connection->weak_from_this(), weak_self]() {
+            auto self = weak_self.lock();
             auto connection = con.lock();
-            if (connection)
+            if (self && connection)
             {
-                auto it = std::find(connections_.begin(), connections_.end(), connection); 
-                if (it != connections_.end())
+                auto it = std::find(self->connections_.begin(), self->connections_.end(), connection);
+                if (it != self->connections_.end())
                 {
-                    connections_.erase(it);
-                    log_.Trace("MtServer::OnDisconnected: Removed connection %p from collection", connection.get());
+                    self->connections_.erase(it);
+                    self->log_.Trace("MtServer::OnDisconnected: Removed connection %p from collection", connection.get());
                 }
             }
         });
         connection->OnMessageReceived.connect(
-            [con = connection->weak_from_this(), this](const boost::beast::flat_buffer& buffer)
+            [con = connection->weak_from_this(), weak_self](const boost::beast::flat_buffer& buffer)
         {
+            auto self = weak_self.lock();
+            if (!self)
+                return;
             try
             {
-                ProcessMessage(buffer, con);
+                self->ProcessMessage(buffer, con);
             }
             catch (const std::exception& e)
             {
-                log_.Error("MtServer::OnMessageReceived: Failed to process message: %s | size=%zu | hex: %s",
+                self->log_.Error("MtServer::OnMessageReceived: Failed to process message: %s | size=%zu | hex: %s",
                     e.what(),
                     buffer.size(),
                     ToHex(buffer).c_str());
             }
             catch (...)
             {
-                log_.Error("MtServer::OnMessageReceived: Unknown exception | size=%zu | hex: %s",
+                self->log_.Error("MtServer::OnMessageReceived: Unknown exception | size=%zu | hex: %s",
                     buffer.size(),
                     ToHex(buffer).c_str());
             }
@@ -260,9 +268,14 @@ void MtServer::OnDeinitExpert(int handle)
     {
         log_.Debug("%s: expert count = 0. Starting stop timer (1 sec) ...", __FUNCTION__, handle);
         stop_timer_.expires_from_now(boost::asio::chrono::seconds(STOP_EXPERT_INTERVAL));
-        stop_timer_.async_wait([this](const boost::system::error_code& /*ec*/) {
-            if (experts_.size() == 0)
-                Stop();
+        // Restarting the timer cancels the previous wait: its handler runs with operation_aborted
+        // and must not stop the server. The handler also runs (aborted) if the server is destroyed first.
+        stop_timer_.async_wait([weak_self = weak_from_this()](const boost::system::error_code& ec) {
+            if (ec)
+                return;
+            auto self = weak_self.lock();
+            if (self && self->experts_.size() == 0)
+                self->Stop();
         });
     }
 }
