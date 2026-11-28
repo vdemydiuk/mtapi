@@ -3,6 +3,7 @@
 #include "MtExpert.h"
 #include <algorithm>
 #include <iostream>
+#include <limits>
 
 namespace
 {
@@ -12,6 +13,7 @@ constexpr int MT_COMMAND_TYPE_EMPTY = 0;
 MtExpert::MtExpert(int handle, std::unique_ptr<MetaTraderHandler> mt_handler)
     : handle_(handle)
     , mt_handler_(std::move(mt_handler))
+    , growth_log_(log_, "expert " + std::to_string(handle) + ": event queue")
 {
     log_.Debug("%s: expert %d created.", __FUNCTION__, handle_);
 }
@@ -26,9 +28,8 @@ void MtExpert::Deinit()
     log_.Debug("%s: handle = %d", __FUNCTION__, handle_);
 
     // Events queued before the expert was removed are sent before the MtExpertRemoved notification.
-    // The queue is bounded by MaxQueuedEvents, and no new events arrive: the expert is no longer
-    // reachable from the terminal thread.
-    DrainEvents(MaxQueuedEvents);
+    // No new events arrive: the expert is no longer reachable from the terminal thread.
+    DrainEvents(std::numeric_limits<std::size_t>::max());
 
     CancelTasks();
     OnDeinit(handle_);
@@ -66,27 +67,47 @@ void MtExpert::CancelTasks()
 
 bool MtExpert::PushEvent(int event_type, std::string payload)
 {
+    const bool droppable = mt_handler_->IsEventDroppable(event_type);
+
     std::lock_guard<std::mutex> lock(events_mutex_);
 
     if (events_.size() >= MaxQueuedEvents)
-    {
-        events_.pop_front();
-        ++dropped_events_;
+        DropOldestEvent();
 
-        if (dropped_events_ == 1)
-            log_.Warning("%s: expert %d: events are produced faster than the service sends them, "
-                "more than %zu events are queued. Dropping the oldest events.",
-                __FUNCTION__, handle_, MaxQueuedEvents);
-        else if (dropped_events_ % 10000 == 0)
-            log_.Warning("%s: expert %d: %zu events dropped so far.", __FUNCTION__, handle_, dropped_events_);
-    }
-
-    events_.push_back({ event_type, std::move(payload) });
+    events_.push_back({ event_type, std::move(payload), droppable });
+    growth_log_.Update(events_.size());
 
     if (drain_pending_)
         return false;
     drain_pending_ = true;
     return true;
+}
+
+void MtExpert::DropOldestEvent()
+{
+    // Events that must be kept are rare, so the oldest droppable event is at (or very close to) the front.
+    auto it = std::find_if(events_.begin(), events_.end(),
+        [](const QueuedEvent& e) { return e.droppable; });
+    if (it == events_.end())
+    {
+        // Nothing can be dropped: the new event is queued anyway.
+        ++kept_over_limit_;
+        if (kept_over_limit_ == 1 || kept_over_limit_ % 1000 == 0)
+            log_.Warning("%s: expert %d: the event queue is full of events that must be kept "
+                "(%zu events queued), events are queued above the limit.",
+                __FUNCTION__, handle_, events_.size());
+        return;
+    }
+
+    events_.erase(it);
+    ++dropped_events_;
+
+    if (dropped_events_ == 1)
+        log_.Warning("%s: expert %d: events are produced faster than the service sends them, "
+            "more than %zu events are queued. Dropping the oldest droppable events (ticks, book events).",
+            __FUNCTION__, handle_, MaxQueuedEvents);
+    else if (dropped_events_ % 10000 == 0)
+        log_.Warning("%s: expert %d: %zu events dropped so far.", __FUNCTION__, handle_, dropped_events_);
 }
 
 bool MtExpert::DrainEvents(std::size_t max_count)
@@ -103,6 +124,7 @@ bool MtExpert::DrainEvents(std::size_t max_count)
             batch.push_back(std::move(events_.front()));
             events_.pop_front();
         }
+        growth_log_.Update(events_.size());
 
         more = !events_.empty();
         if (!more)
@@ -114,6 +136,7 @@ bool MtExpert::DrainEvents(std::size_t max_count)
                     __FUNCTION__, handle_, dropped_events_);
                 dropped_events_ = 0;
             }
+            kept_over_limit_ = 0;
         }
     }
 
@@ -121,7 +144,7 @@ bool MtExpert::DrainEvents(std::size_t max_count)
     for (const auto& e : batch)
     {
         log_.Trace("%s: handle = %d, event_type = %d, payload = %s", __FUNCTION__, handle_, e.event_type, e.payload.c_str());
-        OnEvent(handle_, e.event_type, e.payload);
+        OnEvent(handle_, e.event_type, e.payload, e.droppable);
     }
 
     return more;

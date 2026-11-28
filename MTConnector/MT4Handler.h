@@ -25,6 +25,20 @@ private:
         PostMessage((HWND)handle_, msg_id_, 0, 0);
     }
 
+    // Event types of MtApi.mq4 (MtApi/Events/MtEventTypes.cs).
+    enum EventType
+    {
+        LastTimeBar = 1,
+        ChartEvent = 2,
+        OnLockTicks = 3,
+        OnTick = 4
+    };
+
+    bool IsEventDroppable(int event_type) const override
+    {
+        return event_type == OnTick;
+    }
+
     int handle_;
     unsigned int msg_id_;
 };

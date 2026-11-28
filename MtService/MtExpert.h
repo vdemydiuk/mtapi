@@ -12,6 +12,7 @@
 #include "CommandTask.h"
 #include "Logger.h"
 #include "MetaTraderHandler.h"
+#include "QueueGrowthLog.h"
 
 // Threading model:
 // - ProcessCommand, DrainEvents and Deinit are called on the io thread.
@@ -24,8 +25,10 @@
 class MtExpert
 {
 public:
-    // Max number of events waiting in the expert's queue for the io thread. The oldest ones are
-    // dropped when the io thread handles events slower than the expert produces them.
+    // Max number of events waiting in the expert's queue for the io thread. When the io thread
+    // handles events slower than the expert produces them, the oldest droppable events (see
+    // MetaTraderHandler::IsEventDroppable) are dropped. Events that must be kept are never dropped:
+    // if the queue holds only such events, a new event is queued above this limit.
     static constexpr std::size_t MaxQueuedEvents = 3000;
 
     MtExpert(int handle, std::unique_ptr<MetaTraderHandler> mt_handler);
@@ -50,11 +53,14 @@ public:
     // CommandTask::ProcessResponse on the io thread.
     std::unique_ptr<CommandTask> TakeCurrentTask();
 
-    boost::signals2::signal<void(int handle, int event_type, const std::string& payload)> OnEvent;
+    // droppable: the event may be dropped when a send queue overflows (MetaTraderHandler::IsEventDroppable).
+    boost::signals2::signal<void(int handle, int event_type, const std::string& payload, bool droppable)> OnEvent;
     boost::signals2::signal<void(int)> OnDeinit;
 
 private:
     void CancelTasks();
+    // Makes room for one event in a full queue. Called with events_mutex_ held.
+    void DropOldestEvent();
 
     Logger log_{ "MtExpert" };
     int handle_;
@@ -68,10 +74,13 @@ private:
     {
         int event_type;
         std::string payload;
+        bool droppable;
     };
 
     std::mutex events_mutex_;
     std::deque<QueuedEvent> events_;
     bool drain_pending_ = false;    // a DrainEvents call is scheduled or running
     std::size_t dropped_events_ = 0; // events dropped since the last overflow began
+    std::size_t kept_over_limit_ = 0; // events queued above MaxQueuedEvents since the last overflow began
+    QueueGrowthLog growth_log_;      // guarded by events_mutex_
 };

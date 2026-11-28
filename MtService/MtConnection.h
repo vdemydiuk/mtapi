@@ -9,6 +9,7 @@
 #include <queue>
 
 #include "Logger.h"
+#include "QueueGrowthLog.h"
 
 typedef boost::beast::websocket::stream<boost::asio::ip::tcp::socket> WebsocketStream;
 
@@ -47,15 +48,20 @@ enum class SendPriority
     // Notification that the client relies on to keep its state (MtExpertAdded, MtExpertRemoved).
     // Kept in order with events and never dropped.
     Notification,
-    // MtEvent (ticks, trade events...). Kept in order with notifications. The oldest ones are
-    // dropped when more than MaxQueuedEvents are waiting to be sent.
-    Event
+    // MtEvent that nothing sends again (bars, chart events, trade transactions). Kept in order
+    // with notifications and never dropped.
+    Event,
+    // MtEvent that a later event replaces (ticks, book events). Kept in order with notifications.
+    // The oldest ones are dropped when MaxQueuedEvents messages are waiting to be sent.
+    DroppableEvent
 };
 
 class MtConnection : public std::enable_shared_from_this<MtConnection>
 {
 public:
-    // Max number of MtEvent messages waiting in the send queue of one connection.
+    // Max number of events and notifications waiting in the send queue of one connection.
+    // When it is reached, the oldest DroppableEvent is dropped. If there is none, the new message
+    // is queued above this limit.
     static constexpr std::size_t MaxQueuedEvents = 3000;
 
     MtConnection(WebsocketStream&& ws);
@@ -80,6 +86,7 @@ private:
         std::size_t bytes_transferred);
     void Enqueue(std::shared_ptr<const boost::beast::flat_buffer> buffer, SendPriority priority);
     void DropOldestEvent();
+    void QueueInOrder(std::shared_ptr<const boost::beast::flat_buffer> buffer, bool droppable);
     void DoWrite();
     void OnWrite(
         boost::beast::error_code ec,
@@ -102,6 +109,8 @@ private:
     std::deque<QueuedMessage> notification_queue_;   // events and notifications, in order
     std::size_t queued_events_ = 0;                  // droppable entries in notification_queue_
     std::size_t dropped_events_ = 0;                 // events dropped since the last overflow began
+    std::size_t kept_over_limit_ = 0;                // messages queued above MaxQueuedEvents since the last overflow began
+    QueueGrowthLog growth_log_;                      // size of notification_queue_
     // Message being written now; it must stay alive until OnWrite is called.
     std::shared_ptr<const boost::beast::flat_buffer> writing_;
 };

@@ -48,10 +48,10 @@ private:
     void OnAccept(boost::beast::error_code ec, 
             boost::asio::ip::tcp::socket socket);
 
-    void OnEvent(int handle, int event_type, const std::string& payload);
+    void OnEvent(int handle, int event_type, const std::string& payload, bool droppable);
     void OnDeinitExpert(int handle);
 
-    void SendEvent(int expert_handle, int event_type, const std::string& payload);
+    void SendEvent(int expert_handle, int event_type, const std::string& payload, bool droppable);
     void SendExpertAdded(int handle);
     void SendExpertRemoved(int handle);
     void Broadcast(boost::beast::flat_buffer&& buffer, SendPriority priority);

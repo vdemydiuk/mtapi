@@ -91,7 +91,7 @@ void MtServer::AddExpert(int handle, MtExpert* expert)
         auto slot = std::make_unique<MtExpertSlot>();
         slot->expert = expert;
         slot->event_connection = expert->OnEvent.connect(boost::bind(&MtServer::OnEvent, this, std::placeholders::_1,
-            std::placeholders::_2, std::placeholders::_3));
+            std::placeholders::_2, std::placeholders::_3, std::placeholders::_4));
         slot->deinit_connection = expert->OnDeinit.connect(boost::bind(&MtServer::OnDeinitExpert, this, std::placeholders::_1));
         experts_[handle] = std::move(slot);
 
@@ -246,11 +246,11 @@ void MtServer::Stop()
     OnStopped(port_);
 }
 
-void MtServer::OnEvent(int handle, int event_type, const std::string& payload)
+void MtServer::OnEvent(int handle, int event_type, const std::string& payload, bool droppable)
 {
     log_.Trace("%s: entry.", __FUNCTION__);
 
-    SendEvent(handle, event_type, payload);
+    SendEvent(handle, event_type, payload, droppable);
 }
 
 void MtServer::OnDeinitExpert(int handle)
@@ -348,9 +348,10 @@ void MtServer::Broadcast(boost::beast::flat_buffer&& buffer, SendPriority priori
         c->Send(shared_buf, priority);
 }
 
-void MtServer::SendEvent(int expert_handle, int event_type, const std::string& payload)
+void MtServer::SendEvent(int expert_handle, int event_type, const std::string& payload, bool droppable)
 {
-    log_.Trace("%s: expert_handle=%d, event_type=%d, payload=%s", __FUNCTION__, expert_handle, event_type, payload.c_str());
+    log_.Trace("%s: expert_handle=%d, event_type=%d, droppable=%d, payload=%s", __FUNCTION__, expert_handle, event_type,
+        droppable, payload.c_str());
 
     if (connections_.empty())
         return;
@@ -392,7 +393,7 @@ void MtServer::SendEvent(int expert_handle, int event_type, const std::string& p
 
     assert(event_encoder.sbePosition() <= required_size);
     event_buf.commit(event_encoder.sbePosition());
-    Broadcast(std::move(event_buf), SendPriority::Event);
+    Broadcast(std::move(event_buf), droppable ? SendPriority::DroppableEvent : SendPriority::Event);
 }
 
 void MtServer::SendExpertAdded(int handle)
