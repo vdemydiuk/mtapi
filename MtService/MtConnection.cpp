@@ -182,6 +182,8 @@ void MtConnection::OnRead(
     if (ec == boost::asio::error::operation_aborted)
     {
         log_.Info("%s: session was aborted.", __FUNCTION__);
+        if (MarkClosed())
+            OnDisconnected();
         return;
     }
 
@@ -255,13 +257,19 @@ void MtConnection::OnWrite(
     if (ec)
     {
         // Keep writing_ set so that no new write is started on the failed stream.
-        if (!MarkClosed())
+
+        // The session is ending (e.g. the client closed it while this write was pending, so the
+        // write completes with operation_aborted): the expected end of the write. The pending read
+        // reports the end of the session (OnRead), whether it completes before or after this write.
+        if (closed_
+            || ec == boost::asio::error::operation_aborted
+            || ec == boost::beast::websocket::error::closed)
         {
-            // The session already ended (e.g. the client closed it while this write was pending,
-            // so the write completes with operation_aborted): the expected end of the write.
-            log_.Debug("%s: write ended after the session was closed: %s", __FUNCTION__, ec.message().c_str());
+            log_.Debug("%s: write ended because the session was closed: %s", __FUNCTION__, ec.message().c_str());
             return;
         }
+
+        MarkClosed();
         log_.Error("%s, %s", __FUNCTION__, ec.what().c_str());
         OnConnectionFailed(ec.message());
         return;
