@@ -55,7 +55,8 @@ void MtConnection::Close()
 {
     log_.Debug("%s: entry.", __FUNCTION__);
 
-    MarkClosed();
+    // The server removes the connection itself, so no end-of-session signal is fired.
+    MarkEnded();
     ws_.async_close(boost::beast::websocket::close_code::normal,
             [](boost::beast::error_code const ec){ });
 }
@@ -141,12 +142,12 @@ void MtConnection::OnAccept(boost::beast::error_code ec)
     if (ec)
     {
         log_.Error("%s: %s", __FUNCTION__, ec.what().c_str());
-        if (MarkClosed())
+        if (MarkEnded())
             OnConnectionFailed(ec.message());
+        return;
     }
-    else
-        DoRead();
 
+    DoRead();
     OnConnected();
 }
 
@@ -174,7 +175,7 @@ void MtConnection::OnRead(
     if (ec == boost::beast::websocket::error::closed)
     {
         log_.Info("%s: session was closed.", __FUNCTION__);
-        if (MarkClosed())
+        if (MarkEnded())
             OnDisconnected();
         return;
     }
@@ -182,7 +183,7 @@ void MtConnection::OnRead(
     if (ec == boost::asio::error::operation_aborted)
     {
         log_.Info("%s: session was aborted.", __FUNCTION__);
-        if (MarkClosed())
+        if (MarkEnded())
             OnDisconnected();
         return;
     }
@@ -190,7 +191,7 @@ void MtConnection::OnRead(
     if (ec == boost::asio::error::eof)
     {
         log_.Info("%s: %s. Remote peer gracefully closes the connection.", __FUNCTION__, ec.message().c_str());
-        if (MarkClosed())
+        if (MarkEnded())
             OnDisconnected();
         return;
     }
@@ -198,7 +199,7 @@ void MtConnection::OnRead(
     if (ec)
     {
         log_.Error("%s: %s", __FUNCTION__, ec.message().c_str());
-        if (MarkClosed())
+        if (MarkEnded())
             OnConnectionFailed(ec.message());
     }
     else
@@ -266,23 +267,23 @@ void MtConnection::OnWrite(
             || ec == boost::beast::websocket::error::closed)
         {
             log_.Debug("%s: write ended because the session was closed: %s", __FUNCTION__, ec.message().c_str());
+            StopSending();
             return;
         }
 
-        MarkClosed();
-        log_.Error("%s, %s", __FUNCTION__, ec.what().c_str());
-        OnConnectionFailed(ec.message());
+        if (MarkEnded())
+        {
+            log_.Error("%s, %s", __FUNCTION__, ec.what().c_str());
+            OnConnectionFailed(ec.message());
+        }
         return;
     }
 
     DoWrite();
 }
 
-bool MtConnection::MarkClosed()
+void MtConnection::StopSending()
 {
-    if (closed_)
-        return false;
-
     closed_ = true;
     response_queue_ = {};
     if (!notification_queue_.empty())
@@ -290,5 +291,15 @@ bool MtConnection::MarkClosed()
         notification_queue_.clear();
         queue_log_.OnSizeChanged(0);
     }
+}
+
+bool MtConnection::MarkEnded()
+{
+    StopSending();
+
+    if (ended_)
+        return false;
+
+    ended_ = true;
     return true;
 }
