@@ -95,6 +95,8 @@ private:
     void OnWrite(
         boost::beast::error_code ec,
         std::size_t bytes_transferred);
+    // Marks the connection as closed and clears the send queues. Returns false if it was already closed.
+    bool MarkClosed();
 
     Logger log_{ "MtConnection" };
     WebsocketStream ws_;
@@ -114,4 +116,8 @@ private:
     EventQueueLog queue_log_;                        // logs size, drops and overflow of notification_queue_
     // Message being written now; it must stay alive until OnWrite is called.
     std::shared_ptr<const boost::beast::flat_buffer> writing_;
+    // Set once the session has ended: the client closed it, the server closed it, or it failed.
+    // After that nothing new is sent, and errors of the write still pending on the stream are expected,
+    // so OnDisconnected / OnConnectionFailed fire at most once per connection.
+    bool closed_ = false;
 };

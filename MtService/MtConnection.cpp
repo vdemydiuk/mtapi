@@ -55,6 +55,7 @@ void MtConnection::Close()
 {
     log_.Debug("%s: entry.", __FUNCTION__);
 
+    MarkClosed();
     ws_.async_close(boost::beast::websocket::close_code::normal,
             [](boost::beast::error_code const ec){ });
 }
@@ -82,6 +83,10 @@ void MtConnection::Enqueue(std::shared_ptr<const boost::beast::flat_buffer> buff
             static_cast<int>(priority),
             buffer->size(),
             ToHex(*buffer).c_str());
+
+    // The session has ended: there is nobody to send to.
+    if (closed_)
+        return;
 
     switch (priority)
     {
@@ -136,7 +141,8 @@ void MtConnection::OnAccept(boost::beast::error_code ec)
     if (ec)
     {
         log_.Error("%s: %s", __FUNCTION__, ec.what().c_str());
-        OnConnectionFailed(ec.message());
+        if (MarkClosed())
+            OnConnectionFailed(ec.message());
     }
     else
         DoRead();
@@ -168,7 +174,8 @@ void MtConnection::OnRead(
     if (ec == boost::beast::websocket::error::closed)
     {
         log_.Info("%s: session was closed.", __FUNCTION__);
-        OnDisconnected();
+        if (MarkClosed())
+            OnDisconnected();
         return;
     }
 
@@ -181,13 +188,16 @@ void MtConnection::OnRead(
     if (ec == boost::asio::error::eof)
     {
         log_.Info("%s: %s. Remote peer gracefully closes the connection.", __FUNCTION__, ec.message().c_str());
+        if (MarkClosed())
+            OnDisconnected();
         return;
     }
 
     if (ec)
     {
         log_.Error("%s: %s", __FUNCTION__, ec.message().c_str());
-        OnConnectionFailed(ec.message());
+        if (MarkClosed())
+            OnConnectionFailed(ec.message());
     }
     else
     {
@@ -244,14 +254,33 @@ void MtConnection::OnWrite(
 
     if (ec)
     {
-        log_.Error("%s, %s", __FUNCTION__, ec.what().c_str());
         // Keep writing_ set so that no new write is started on the failed stream.
-        response_queue_ = {};
-        notification_queue_.clear();
-        queue_log_.OnSizeChanged(0);
+        if (!MarkClosed())
+        {
+            // The session already ended (e.g. the client closed it while this write was pending,
+            // so the write completes with operation_aborted): the expected end of the write.
+            log_.Debug("%s: write ended after the session was closed: %s", __FUNCTION__, ec.message().c_str());
+            return;
+        }
+        log_.Error("%s, %s", __FUNCTION__, ec.what().c_str());
         OnConnectionFailed(ec.message());
         return;
     }
 
     DoWrite();
+}
+
+bool MtConnection::MarkClosed()
+{
+    if (closed_)
+        return false;
+
+    closed_ = true;
+    response_queue_ = {};
+    if (!notification_queue_.empty())
+    {
+        notification_queue_.clear();
+        queue_log_.OnSizeChanged(0);
+    }
+    return true;
 }
