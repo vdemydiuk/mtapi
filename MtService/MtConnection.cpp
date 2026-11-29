@@ -2,11 +2,23 @@
 #include "MtConnection.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <iostream>
+
+namespace
+{
+std::string ToPointerString(const void* p)
+{
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%p", p);
+    return buf;
+}
+}
 
 MtConnection::MtConnection(WebsocketStream&& ws)
     : ws_(std::move(ws))
     , resolver_(ws_.get_executor())
+    , queue_log_(log_, "connection " + ToPointerString(this) + ": send queue")
 {
     log_.Debug("%s: connection %p created.", __FUNCTION__, this);
 }
@@ -77,13 +89,11 @@ void MtConnection::Enqueue(std::shared_ptr<const boost::beast::flat_buffer> buff
         response_queue_.push(std::move(buffer));
         break;
     case SendPriority::Notification:
-        notification_queue_.push_back({ std::move(buffer), false });
-        break;
     case SendPriority::Event:
-        if (queued_events_ >= MaxQueuedEvents)
-            DropOldestEvent();
-        notification_queue_.push_back({ std::move(buffer), true });
-        ++queued_events_;
+        QueueInOrder(std::move(buffer), false);
+        break;
+    case SendPriority::DroppableEvent:
+        QueueInOrder(std::move(buffer), true);
         break;
     }
 
@@ -91,25 +101,32 @@ void MtConnection::Enqueue(std::shared_ptr<const boost::beast::flat_buffer> buff
         DoWrite();
 }
 
+void MtConnection::QueueInOrder(std::shared_ptr<const boost::beast::flat_buffer> buffer, bool droppable)
+{
+    if (notification_queue_.size() >= MaxQueuedEvents)
+        DropOldestEvent();
+
+    notification_queue_.push_back({ std::move(buffer), droppable });
+    queue_log_.OnSizeChanged(notification_queue_.size());
+}
+
 void MtConnection::DropOldestEvent()
 {
-    // Notifications are rare, so the oldest event is at (or very close to) the front.
-    auto it = std::find_if(notification_queue_.begin(), notification_queue_.end(),
-        [](const QueuedMessage& m) { return m.droppable; });
-    if (it == notification_queue_.end())
+    if (notification_queue_.drop_oldest_droppable())
+    {
+        queue_log_.OnDropped(MaxQueuedEvents);
         return;
+    }
 
-    notification_queue_.erase(it);
-    --queued_events_;
-    ++dropped_events_;
+    // Nothing can be dropped: the new message is queued above the limit, up to the hard limit.
+    if (notification_queue_.size() < HardMaxQueuedEvents)
+    {
+        queue_log_.OnQueuedOverLimit(notification_queue_.size());
+        return;
+    }
 
-    if (dropped_events_ == 1)
-        log_.Warning("%s: connection %p: client reads slower than events are produced, "
-            "more than %zu events are queued. Dropping the oldest events.",
-            __FUNCTION__, this, MaxQueuedEvents);
-    else if (dropped_events_ % 10000 == 0)
-        log_.Warning("%s: connection %p: %zu events dropped so far.",
-            __FUNCTION__, this, dropped_events_);
+    notification_queue_.pop_front();
+    queue_log_.OnDroppedKept(HardMaxQueuedEvents);
 }
 
 void MtConnection::OnAccept(boost::beast::error_code ec)
@@ -196,21 +213,13 @@ void MtConnection::DoWrite()
     }
     else if (!notification_queue_.empty())
     {
-        auto& msg = notification_queue_.front();
-        writing_ = std::move(msg.buffer);
-        if (msg.droppable)
-            --queued_events_;
+        writing_ = std::move(notification_queue_.front().buffer);
         notification_queue_.pop_front();
+        queue_log_.OnSizeChanged(notification_queue_.size());
     }
     else
     {
         writing_.reset();
-        if (dropped_events_ > 0)
-        {
-            log_.Warning("%s: connection %p: send queue drained, %zu events were dropped.",
-                __FUNCTION__, this, dropped_events_);
-            dropped_events_ = 0;
-        }
         return;
     }
 
@@ -239,7 +248,7 @@ void MtConnection::OnWrite(
         // Keep writing_ set so that no new write is started on the failed stream.
         response_queue_ = {};
         notification_queue_.clear();
-        queued_events_ = 0;
+        queue_log_.OnSizeChanged(0);
         OnConnectionFailed(ec.message());
         return;
     }

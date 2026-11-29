@@ -181,6 +181,8 @@
     <ClInclude Include="MtServer.h" />
     <ClInclude Include="MtService.h" />
     <ClInclude Include="pch.h" />
+    <ClInclude Include="DroppableQueue.h" />
+    <ClInclude Include="EventQueueLog.h" />
     <ClInclude Include="VarDataEncoding.h" />
   </ItemGroup>
   <ItemGroup>

@@ -27,6 +27,12 @@
     <ClInclude Include="MetaTraderHandler.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="DroppableQueue.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="EventQueueLog.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="MtExpert.h">
       <Filter>Header Files</Filter>
     </ClInclude>
