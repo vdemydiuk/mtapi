@@ -27,6 +27,8 @@ namespace MtApi5
         private IMtRpcClient? _client;
         private readonly Func<string, int, IRpcLogger, IMtRpcClient> _clientFactory;
         private readonly object _locker = new();
+        private readonly object _expertNotificationsLocker = new();
+        private Task _expertNotifications = Task.CompletedTask;
         private Mt5ConnectionState _connectionState = Mt5ConnectionState.Disconnected;
         private int _executorHandle;
         private readonly Dictionary<Mt5EventTypes, Action<int, string>> _mtEventHandlers = [];
@@ -3626,12 +3628,34 @@ namespace MtApi5
 
         private void Client_ExpertAdded(object? sender, MtExpertEventArgs e)
         {
-            Task.Run(() => ProcessExpertAdded(e.Expert));
+            EnqueueExpertNotification(() => ProcessExpertAdded(e.Expert));
         }
 
         private void Client_ExpertRemoved(object? sender, MtExpertEventArgs e)
         {
-            Task.Run(() => ProcessExpertRemoved(e.Expert));
+            EnqueueExpertNotification(() => ProcessExpertRemoved(e.Expert));
+        }
+
+        // Expert added/removed notifications are handled one by one in the order they were received,
+        // off the receive thread (ProcessExpertAdded sends a command and waits for the reply).
+        // When an expert is reinitialized, the service sends removed and added for the same handle;
+        // handled in parallel, added could run first and the expert would be lost after removed.
+        private void EnqueueExpertNotification(Action handler)
+        {
+            lock (_expertNotificationsLocker)
+            {
+                _expertNotifications = _expertNotifications.ContinueWith(_ =>
+                {
+                    try
+                    {
+                        handler();
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Error($"EnqueueExpertNotification: {ex}");
+                    }
+                }, TaskScheduler.Default);
+            }
         }
 
         private void ProcessExpertAdded(int handle)

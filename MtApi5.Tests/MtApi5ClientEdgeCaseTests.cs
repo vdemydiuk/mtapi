@@ -252,6 +252,26 @@ namespace MtApi5.Tests
         }
 
         [Fact]
+        public async Task ExpertReinitialized_RemovedThenAdded_KeepsExpert()
+        {
+            var (client, fake) = await MtApi5ClientTestHelper.Connect(1);
+            const int count = 100;
+            var added = 0;
+            var all = new TaskCompletionSource();
+            client.QuoteAdded += (_, _) => { if (Interlocked.Increment(ref added) == count) all.TrySetResult(); };
+
+            // The service sends removed and added in this order when an expert is reinitialized.
+            for (var i = 0; i < count; i++)
+            {
+                fake.RaiseExpertRemoved(1);
+                fake.RaiseExpertAdded(1);
+            }
+
+            await all.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(1, client.ExecutorHandle);
+        }
+
+        [Fact]
         public async Task ExpertRemoved_Unknown_DoesNothing()
         {
             var (client, fake) = await MtApi5ClientTestHelper.Connect(1);
