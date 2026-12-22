@@ -15,10 +15,10 @@
 #include "EventQueueLog.h"
 
 // Threading model:
-// - ProcessCommand, DrainEvents and Deinit are called on the io thread.
+// - ProcessCommand, DrainEvents, DrainEventsBefore and Deinit are called on the io thread.
 // - GetCommandType, GetCommandPayload and TakeCurrentTask are called directly on the terminal thread,
 //   so that fetching a command never waits behind events queued on the io thread.
-// - PushEvent is called on the terminal thread.
+// - PushEvent and EventMark are called on the terminal thread.
 // The command queue and the current task are shared between these threads and guarded by mutex_.
 // The event queue is guarded by events_mutex_.
 // Task callbacks (ProcessResponse/Cancel) must be invoked only on the io thread.
@@ -47,6 +47,13 @@ public:
     // Fires OnEvent for up to max_count queued events, in order. Returns true if more events
     // remain; the caller must then schedule DrainEvents again.
     bool DrainEvents(std::size_t max_count);
+
+    // Number of events pushed so far. Pass it to DrainEventsBefore to send the events queued up to now.
+    uint64_t EventMark();
+    // Fires OnEvent for the queued events pushed before the mark (see EventMark), in order, however
+    // many there are. Events pushed later stay queued. Used before a command response is sent, so
+    // that the events produced before the response are not sent after it.
+    void DrainEventsBefore(uint64_t mark);
 
     void ProcessCommand(uint64_t command_id, int command_type, std::string&& payload, TaskCallback&& callback);
 
@@ -78,10 +85,12 @@ private:
         int event_type;
         std::string payload;
         bool droppable;
+        uint64_t seq;    // number of the event in the order of PushEvent calls
     };
 
     std::mutex events_mutex_;
     DroppableQueue<QueuedEvent> events_;
+    uint64_t next_event_seq_ = 0;   // guarded by events_mutex_
     bool drain_pending_ = false;    // a DrainEvents call is scheduled or running
     EventQueueLog queue_log_;        // guarded by events_mutex_
 };

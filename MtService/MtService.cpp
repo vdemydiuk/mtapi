@@ -182,8 +182,13 @@ void MtServiceImpl::SendResponse(int handle, std::string payload)
         return;
     }
 
+    // Events queued before the response must not be sent after it (a client may rely on, for example,
+    // OnTradeTransaction arriving before the reply to OrderSend), so the response drains them first.
+    const auto event_mark = expert->EventMark();
+
     // Callbacks touch connections, so they are invoked on the io thread.
-    boost::asio::post(context_, [handle, task = std::move(task), payload = std::move(payload)]() {
+    boost::asio::post(context_, [handle, expert = std::move(expert), event_mark, task = std::move(task), payload = std::move(payload)]() {
+        expert->DrainEventsBefore(event_mark);
         task->ProcessResponse(handle, payload);
     });
 }

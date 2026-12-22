@@ -74,7 +74,7 @@ bool MtExpert::PushEvent(int event_type, std::string payload)
     if (events_.size() >= MaxQueuedEvents)
         DropOldestEvent();
 
-    events_.push_back({ event_type, std::move(payload), droppable });
+    events_.push_back({ event_type, std::move(payload), droppable, next_event_seq_++ });
     queue_log_.OnSizeChanged(events_.size());
 
     if (drain_pending_)
@@ -131,6 +131,35 @@ bool MtExpert::DrainEvents(std::size_t max_count)
     }
 
     return more;
+}
+
+uint64_t MtExpert::EventMark()
+{
+    std::lock_guard<std::mutex> lock(events_mutex_);
+    return next_event_seq_;
+}
+
+void MtExpert::DrainEventsBefore(uint64_t mark)
+{
+    std::vector<QueuedEvent> batch;
+    {
+        std::lock_guard<std::mutex> lock(events_mutex_);
+
+        // drain_pending_ is left as it is: if events remain, a drain is scheduled already,
+        // and a drain that finds the queue empty just resets the flag.
+        while (!events_.empty() && events_.front().seq < mark)
+        {
+            batch.push_back(std::move(events_.front()));
+            events_.pop_front();
+        }
+        queue_log_.OnSizeChanged(events_.size());
+    }
+
+    for (const auto& e : batch)
+    {
+        log_.Trace("%s: handle = %d, event_type = %d, payload = %s", __FUNCTION__, handle_, e.event_type, e.payload.c_str());
+        OnEvent(handle_, e.event_type, e.payload, e.droppable);
+    }
 }
 
 void MtExpert::ProcessCommand(uint64_t command_id, int command_type, std::string&& payload, TaskCallback&& callback)
