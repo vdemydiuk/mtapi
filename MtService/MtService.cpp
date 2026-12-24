@@ -198,8 +198,21 @@ void MtServiceImpl::SendResponse(int handle, std::string payload)
 int MtServiceImpl::GetCommandType(int handle)
 {
     auto expert = FindExpert(handle);
-    auto command_type = expert ? expert->GetCommandType() : 0;
-    log_.Trace("%s: handle = %d, command_type = %d", __FUNCTION__, handle, command_type);
+    int command_type = 0;
+    if (expert)
+    {
+        auto result = expert->GetCommandType();
+        command_type = result.command_type;
+        if (result.dropped_task)
+        {
+            // Callbacks touch connections, so the dropped command is cancelled on the io thread.
+            boost::asio::post(context_, [expert = std::move(expert), task = std::move(result.dropped_task)]() {
+                expert->CancelUnanswered(*task);
+            });
+        }
+    }
+    if (command_type != 0)
+        log_.Trace("%s: handle = %d, command_type = %d", __FUNCTION__, handle, command_type);
 
     return command_type;
 }
