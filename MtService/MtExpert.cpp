@@ -174,20 +174,34 @@ void MtExpert::ProcessCommand(uint64_t command_id, int command_type, std::string
     mt_handler_->SendTickToMetaTrader();
 }
 
-int MtExpert::GetCommandType()
+MtExpert::CommandResult MtExpert::GetCommandType()
 {
-    std::lock_guard<std::mutex> lock(mutex_);
+    CommandResult result{ MT_COMMAND_TYPE_EMPTY, nullptr };
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
 
-    if (tasks_.empty())
-        return MT_COMMAND_TYPE_EMPTY;
+        if (tasks_.empty())
+            return result;
 
-    if (current_task_)
+        // The previous command was never answered. Hand it to the caller, so that it is cancelled
+        // outside the lock, on the io thread.
+        result.dropped_task = std::move(current_task_);
+
+        current_task_ = std::move(tasks_.front());
+        tasks_.pop();
+
+        result.command_type = current_task_->getCommandType();
+    }
+
+    if (result.dropped_task)
         log_.Warning("%s: expert %d did not respond to the previous command, it is dropped", __FUNCTION__, handle_);
 
-    current_task_ = std::move(tasks_.front());
-    tasks_.pop();
+    return result;
+}
 
-    return current_task_->getCommandType();
+void MtExpert::CancelUnanswered(CommandTask& task)
+{
+    task.Cancel(handle_, "MtService: expert " + std::to_string(handle_) + " did not respond to the command");
 }
 
 std::string MtExpert::GetCommandPayload()

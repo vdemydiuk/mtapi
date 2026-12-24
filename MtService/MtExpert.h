@@ -57,7 +57,17 @@ public:
 
     void ProcessCommand(uint64_t command_id, int command_type, std::string&& payload, TaskCallback&& callback);
 
-    int GetCommandType();
+    struct CommandResult
+    {
+        int command_type;
+        // Set when MetaTrader asked for a new command while the previous one was still unanswered.
+        // The caller must pass it to CancelUnanswered on the io thread, so that its client gets
+        // a reply instead of waiting for a timeout.
+        std::unique_ptr<CommandTask> dropped_task;
+    };
+    CommandResult GetCommandType();
+    // Replies to a task returned by GetCommandType. Must be called on the io thread.
+    void CancelUnanswered(CommandTask& task);
     std::string GetCommandPayload();
     // Detaches the command that MetaTrader is responding to. The caller must invoke
     // CommandTask::ProcessResponse on the io thread.
